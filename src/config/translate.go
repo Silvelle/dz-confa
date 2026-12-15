@@ -26,12 +26,35 @@ func Translate(input io.Reader, output io.Writer) error {
 	return encoder.Close()
 }
 
-func (v *value) resolve() (*yaml.Node, error) {
+type constants map[string]*yaml.Node
+
+func (d *document) resolve() (*yaml.Node, error) {
+	names := make(constants, len(d.Definitions))
+	for _, def := range d.Definitions {
+		if names[def.Name] != nil {
+			return nil, fmt.Errorf("%s: duplicate constant %q", def.Pos, def.Name)
+		}
+		node, err := def.Value.resolve(names)
+		if err != nil {
+			return nil, err
+		}
+		names[def.Name] = node
+	}
+	return d.Root.resolve(names)
+}
+
+func (v *value) resolve(names constants) (*yaml.Node, error) {
 	switch {
 	case v.Array != nil:
-		return v.Array.resolve()
+		return v.Array.resolve(names)
 	case v.Dict != nil:
-		return v.Dict.resolve()
+		return v.Dict.resolve(names)
+	case v.Ref != "":
+		node := names[v.Ref]
+		if node == nil {
+			return nil, fmt.Errorf("%s: undefined constant %q", v.Pos, v.Ref)
+		}
+		return node, nil
 	default:
 		return number(v.Number), nil
 	}
@@ -53,10 +76,10 @@ func number(text string) *yaml.Node {
 	return &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: text}
 }
 
-func (a *array) resolve() (*yaml.Node, error) {
+func (a *array) resolve(names constants) (*yaml.Node, error) {
 	node := &yaml.Node{Kind: yaml.SequenceNode, Content: make([]*yaml.Node, len(a.Items))}
 	for i, item := range a.Items {
-		child, err := item.resolve()
+		child, err := item.resolve(names)
 		if err != nil {
 			return nil, err
 		}
@@ -65,7 +88,7 @@ func (a *array) resolve() (*yaml.Node, error) {
 	return node, nil
 }
 
-func (d *dictionary) resolve() (*yaml.Node, error) {
+func (d *dictionary) resolve(names constants) (*yaml.Node, error) {
 	node := &yaml.Node{Kind: yaml.MappingNode, Content: make([]*yaml.Node, 0, 2*len(d.Fields))}
 	seen := make(map[string]bool, len(d.Fields))
 	for _, f := range d.Fields {
@@ -73,7 +96,7 @@ func (d *dictionary) resolve() (*yaml.Node, error) {
 			return nil, fmt.Errorf("%s: duplicate key %q", f.Pos, f.Name)
 		}
 		seen[f.Name] = true
-		child, err := f.Value.resolve()
+		child, err := f.Value.resolve(names)
 		if err != nil {
 			return nil, err
 		}
